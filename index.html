@@ -1,0 +1,1117 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { 
+  PieChart, Wallet, Plus, ArrowRightLeft, 
+  TrendingUp, TrendingDown, Settings, Calendar, 
+  CreditCard, DollarSign, LayoutGrid, Tag, X, Save,
+  ArrowRight, Banknote, ShoppingBag, Coffee, Car, Home, Zap, Trash2, Gauge, Landmark, Sliders,
+  BarChart2 
+} from 'lucide-react';
+
+/**
+ * UTILITIES & CONSTANTS
+ */
+
+const DEFAULT_CATEGORIES = [
+  { id: 'cat_1', name: 'Comida', icon: 'Coffee', color: 'bg-orange-500', type: 'expense' },
+  { id: 'cat_2', name: 'Servicios Básicos', icon: 'Zap', color: 'bg-purple-500', type: 'expense' },
+  { id: 'cat_3', name: 'Salario', icon: 'Banknote', color: 'bg-green-600', type: 'income' },
+];
+
+const ICONS = { Coffee, ShoppingBag, Car, Home, Zap, Banknote, TrendingUp, Landmark, DollarSign, CreditCard, Wallet, ArrowRightLeft, Tag, Sliders, BarChart2 };
+
+/**
+ * COMPONENT: APP
+ */
+export default function App() {
+  // --- STATE ---
+  const [view, setView] = useState('dashboard'); // dashboard, accounts, stats, add, settings
+  const [transactions, setTransactions] = useState([]);
+  const [accounts, setAccounts] = useState([]); // INICIA VACÍO
+  const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
+  const [globalRate, setGlobalRate] = useState(60.00);
+  
+  // Persistencia (LocalStorage)
+  useEffect(() => {
+    const load = (key, setter, defaultValue) => {
+      const data = localStorage.getItem(`finpro_${key}`);
+      if (data) setter(JSON.parse(data));
+      else if (defaultValue) setter(defaultValue);
+    };
+    load('transactions', setTransactions, []);
+    load('accounts', setAccounts, []); // Load as empty array if none found
+    load('categories', setCategories, DEFAULT_CATEGORIES);
+    const rate = localStorage.getItem('finpro_rate');
+    if (rate) setGlobalRate(parseFloat(rate));
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('finpro_transactions', JSON.stringify(transactions));
+    localStorage.setItem('finpro_accounts', JSON.stringify(accounts));
+    localStorage.setItem('finpro_categories', JSON.stringify(categories));
+    localStorage.setItem('finpro_rate', globalRate.toString());
+  }, [transactions, accounts, categories, globalRate]);
+
+  // --- FORMATTERS ---
+  const formatMoney = (amount, currency) => {
+    return new Intl.NumberFormat('en-US', { 
+      style: 'currency', 
+      currency: currency || 'USD',
+      minimumFractionDigits: 2 
+    }).format(amount);
+  };
+  
+  const formatVES = (amount) => {
+    return new Intl.NumberFormat('es-VE', { 
+      style: 'currency', 
+      currency: 'VES',
+      minimumFractionDigits: 2 
+    }).format(amount);
+  };
+  
+  // --- CORE LOGIC ---
+
+  // Obtener balance de una cuenta (función crítica)
+  const getAccountBalance = useCallback((accountId) => {
+    const account = accounts.find(a => a.id === accountId);
+    if (!account) return 0;
+    
+    let bal = account.initialBalance || 0; 
+
+    transactions.forEach(t => {
+      // Ingreso/Gasto/Ajuste en la cuenta
+      if (t.accountId === accountId) {
+        if (t.type === 'expense' || (t.type === 'adjustment' && t.amount < 0)) bal -= Math.abs(t.amount);
+        if (t.type === 'income' || (t.type === 'adjustment' && t.amount > 0)) bal += Math.abs(t.amount);
+      }
+      
+      // Transferencia: Salida (from)
+      if (t.type === 'transfer' && t.fromAccountId === accountId) bal -= t.amount;
+      // Transferencia: Entrada (to)
+      if (t.type === 'transfer' && t.toAccountId === accountId) bal += t.toAmount; 
+    });
+    return bal;
+  }, [accounts, transactions]);
+
+
+  const netWorth = useMemo(() => {
+    return accounts.reduce((total, acc) => {
+      const bal = getAccountBalance(acc.id);
+      let balInUSD = bal;
+      if (acc.currency === 'VES') balInUSD = bal / globalRate;
+      
+      // Los pasivos suman al total si el balance es negativo (reduciendo la deuda)
+      if (acc.type === 'Liability') return total + balInUSD; 
+      return total + balInUSD;
+    }, 0);
+  }, [accounts, getAccountBalance, globalRate]);
+
+  // --- HANDLERS ---
+
+  // Manejador para agregar cualquier tipo de transacción
+  const handleAddTransaction = (data) => {
+    setTransactions(prev => [data, ...prev]);
+    setView('dashboard');
+  };
+
+  // Manejador para agregar cuenta
+  const handleAddAccount = (newAcc) => {
+    setAccounts([...accounts, { ...newAcc, initialBalance: newAcc.balance }]);
+  };
+
+  // Manejador para borrar cuenta
+  const handleDeleteAccount = (accountId) => {
+    const currentBalance = getAccountBalance(accountId);
+    if (Math.abs(currentBalance) > 0.01) { 
+      // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+      alert(`ERROR: No puedes borrar una cuenta con saldo (${formatMoney(currentBalance, accounts.find(a => a.id === accountId)?.currency)}). Debes transferir o borrar todas las transacciones de ${accounts.find(a => a.id === accountId)?.name} primero.`);
+      return;
+    }
+    // Se utiliza window.confirm() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+    if(window.confirm("¿Seguro que quieres borrar esta cuenta?")) {
+      setAccounts(accounts.filter(a => a.id !== accountId));
+      // Remove associated transactions to clean up
+      setTransactions(prev => prev.filter(t => t.accountId !== accountId && t.fromAccountId !== accountId && t.toAccountId !== accountId));
+    }
+  };
+  
+  // Manejador para registrar un ajuste de saldo
+  const handleRecordAdjustment = (accountId, newBalance) => {
+      const currentBalance = getAccountBalance(accountId);
+      const adjustmentAmount = newBalance - currentBalance;
+      
+      if (Math.abs(adjustmentAmount) < 0.01) return; // No adjustment needed
+      
+      const acc = accounts.find(a => a.id === accountId);
+      const absAmount = Math.abs(adjustmentAmount);
+      
+      const adjustmentTx = {
+          id: Date.now().toString(),
+          date: new Date().toISOString(),
+          description: `Ajuste de Saldo Manual - Diferencia: ${adjustmentAmount > 0 ? '+' : ''}${formatMoney(absAmount, acc.currency)}`,
+          amount: adjustmentAmount, // Use the signed amount for calculation simplicity
+          currency: acc.currency,
+          rate: acc.currency === 'VES' ? globalRate : 1, // Use global rate for USD conversion estimate
+          amountUSD: acc.currency === 'VES' ? adjustmentAmount / globalRate : adjustmentAmount,
+          type: 'adjustment',
+          accountId: accountId,
+      };
+      
+      setTransactions(prev => [adjustmentTx, ...prev]);
+      // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+      alert(`Ajuste de ${formatMoney(adjustmentAmount, acc.currency)} registrado.`);
+  };
+
+
+  // --- RENDERERS ---
+
+  if (accounts.length === 0 && view !== 'accounts') {
+    return (
+      <div className="bg-slate-900 min-h-screen text-slate-100 font-sans max-w-md mx-auto shadow-2xl relative flex flex-col items-center justify-center p-8">
+        <Wallet size={64} className="text-blue-500 mb-6" />
+        <h1 className="text-2xl font-bold text-center mb-3">¡Bienvenido! Empieza Aquí.</h1>
+        <p className="text-slate-400 text-center mb-8">
+          Para comenzar a registrar tus finanzas, primero debes crear tu primera cuenta (Ej: "Efectivo $" o "Banco VES").
+        </p>
+        <button 
+          onClick={() => setView('accounts')}
+          className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-500 transition-colors flex items-center justify-center gap-2"
+        >
+          <Plus size={20} /> Crear Primera Cuenta
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-slate-900 min-h-screen text-slate-100 font-sans max-w-md mx-auto shadow-2xl relative overflow-hidden flex flex-col">
+      
+      {/* HEADER GLOBAL */}
+      {view !== 'add' && (
+        <header className="px-5 pt-6 pb-2 bg-slate-900 border-b border-slate-800 z-10 sticky top-0">
+          <div className="flex justify-between items-center">
+            <div>
+              <h1 className="text-sm text-slate-400 font-medium">Patrimonio Neto (Est.)</h1>
+              <div className="text-2xl font-bold text-white tracking-tight flex items-baseline">
+                {formatMoney(netWorth, 'USD')}
+                <span className="text-xs text-slate-500 font-normal ml-2">Total Global</span>
+              </div>
+            </div>
+            <button 
+              onClick={() => setView('settings')}
+              className="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-xs flex items-center transition-colors"
+            >
+              <div className="w-2 h-2 bg-emerald-500 rounded-full mr-2 animate-pulse"></div>
+              {globalRate.toFixed(2)} Bs/$
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* CONTENT AREA */}
+      <main className="flex-1 overflow-y-auto pb-20 scrollbar-hide">
+        {view === 'dashboard' && (
+          <Dashboard 
+            transactions={transactions} 
+            accounts={accounts} 
+            globalRate={globalRate}
+            getAccountBalance={getAccountBalance}
+            formatMoney={formatMoney}
+          />
+        )}
+        {view === 'accounts' && (
+          <AccountsView 
+            accounts={accounts} 
+            getAccountBalance={getAccountBalance} 
+            formatMoney={formatMoney}
+            onAddAccount={handleAddAccount}
+            onDeleteAccount={handleDeleteAccount} 
+            onRecordAdjustment={handleRecordAdjustment} 
+          />
+        )}
+        {view === 'stats' && (
+          <StatsView 
+            transactions={transactions} 
+            categories={categories}
+            formatMoney={formatMoney}
+          />
+        )}
+        {view === 'settings' && (
+          <SettingsView
+            globalRate={globalRate}
+            netWorth={netWorth}
+            formatMoney={formatMoney}
+            formatVES={formatVES}
+            onUpdateRate={setGlobalRate}
+          />
+        )}
+        {view === 'add' && (
+          <AddTransaction 
+            accounts={accounts} 
+            categories={categories} 
+            globalRate={globalRate} 
+            onClose={() => setView('dashboard')}
+            onSave={handleAddTransaction}
+            formatMoney={formatMoney}
+          />
+        )}
+      </main>
+
+      {/* BOTTOM NAV */}
+      {view !== 'add' && accounts.length > 0 && (
+        <nav className="bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-6 py-3 flex justify-between items-center absolute bottom-0 w-full z-20">
+          <NavBtn icon={LayoutGrid} label="Resumen" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
+          <NavBtn icon={PieChart} label="Gráficos" active={view === 'stats'} onClick={() => setView('stats')} />
+          
+          <button 
+            onClick={() => setView('add')}
+            className="flex flex-col items-center justify-center -mt-8 bg-blue-600 text-white rounded-full w-14 h-14 shadow-lg shadow-blue-600/20 border-4 border-slate-900 transition-transform active:scale-95"
+          >
+            <Plus size={28} strokeWidth={3} />
+          </button>
+          
+          <NavBtn icon={Wallet} label="Cuentas" active={view === 'accounts'} onClick={() => setView('accounts')} />
+          <NavBtn icon={Settings} label="Ajustes" active={view === 'settings'} onClick={() => setView('settings')} /> 
+        </nav>
+      )}
+    </div>
+  );
+}
+
+/**
+ * SUB-COMPONENTS
+ */
+
+function NavBtn({ icon: Icon, label, active, onClick }) {
+  return (
+    <button onClick={onClick} className={`flex flex-col items-center gap-1 ${active ? 'text-blue-500' : 'text-slate-500 hover:text-slate-300'} transition-colors`}>
+      <Icon size={22} strokeWidth={active ? 2.5 : 2} />
+      <span className="text-[10px] font-medium">{label}</span>
+    </button>
+  );
+}
+
+function Dashboard({ transactions, accounts, getAccountBalance, formatMoney }) {
+  const recentTransactions = transactions.slice(0, 20);
+
+  return (
+    <div className="p-5 space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      
+      {/* Cuentas - Vista Rápida */}
+      <div className="space-y-3">
+        <h3 className="text-slate-300 font-semibold mb-3 flex items-center gap-2 text-sm uppercase tracking-wide">
+          <Wallet size={14} /> Saldos de Cuentas
+        </h3>
+        <div className="space-y-2">
+            {accounts.map(acc => {
+                const balance = getAccountBalance(acc.id);
+                const isNegative = balance < 0;
+                return (
+                    <div key={acc.id} className={`p-3 rounded-xl flex justify-between items-center transition-colors ${acc.type === 'Liability' ? 'bg-rose-900/20 border border-rose-800' : 'bg-slate-800/50 border border-slate-700'}`}>
+                        <div className="flex items-center gap-2">
+                            <span className="font-medium text-slate-200">{acc.name}</span>
+                            <span className={`text-xs font-mono px-2 py-0.5 rounded ${acc.currency === 'USD' ? 'bg-emerald-600' : 'bg-amber-600'}`}>{acc.currency}</span>
+                        </div>
+                        <div className={`font-bold font-mono ${isNegative ? 'text-rose-400' : 'text-slate-100'}`}>
+                            {formatMoney(balance, acc.currency)}
+                        </div>
+                    </div>
+                );
+            })}
+        </div>
+      </div>
+
+      {/* Historial */}
+      <div>
+        <h3 className="text-slate-300 font-semibold mb-3 flex items-center gap-2 text-sm uppercase tracking-wide">
+          <Calendar size={14} /> Movimientos Recientes
+        </h3>
+        <div className="space-y-3">
+          {recentTransactions.length === 0 ? (
+            <div className="text-center py-10 text-slate-500 italic text-sm border-2 border-dashed border-slate-800 rounded-xl">
+              Sin movimientos. ¡Empieza a registrar!
+            </div>
+          ) : (
+            recentTransactions.map(t => (
+              <TransactionRow key={t.id} t={t} formatMoney={formatMoney} accounts={accounts} />
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TransactionRow({ t, formatMoney, accounts }) {
+  // Manejo de cuentas y lógica de visualización (incluyendo el nuevo tipo 'adjustment')
+  const acc = accounts.find(a => t.accountId ? a.id === t.accountId : (t.fromAccountId ? a.id === t.fromAccountId : (t.toAccountId ? a.id === t.toAccountId : null)));
+  
+  const isExp = t.type === 'expense';
+  const isInc = t.type === 'income';
+  const isTrf = t.type === 'transfer';
+  const isAdj = t.type === 'adjustment';
+
+  let iconColor = 'text-slate-400 bg-slate-500/10';
+  let Sign = Tag;
+  let signTxt = '';
+  let subText = new Date(t.date).toLocaleDateString();
+
+  if (isExp) {
+      iconColor = 'text-rose-400 bg-rose-500/10';
+      Sign = TrendingDown;
+      signTxt = '-';
+  } else if (isInc) {
+      iconColor = 'text-emerald-400 bg-emerald-500/10';
+      Sign = TrendingUp;
+      signTxt = '+';
+  } else if (isTrf) {
+      iconColor = 'text-blue-400 bg-blue-500/10';
+      Sign = ArrowRightLeft;
+  } else if (isAdj) {
+      iconColor = 'text-amber-400 bg-amber-500/10';
+      Sign = Sliders;
+      signTxt = t.amount > 0 ? '+' : '-';
+  }
+
+  // Determinar el texto de la cuenta/movimiento
+  let accountInfo = acc?.name || 'Cuenta Eliminada';
+  let amountDisplay = formatMoney(Math.abs(t.amount), t.currency);
+  let usdDisplay = formatMoney(Math.abs(t.amountUSD), 'USD');
+  let amountClass = isExp ? 'text-slate-200' : (isInc ? 'text-emerald-400' : (isAdj && t.amount > 0 ? 'text-amber-400' : 'text-blue-400'));
+  
+  if (isAdj) {
+      accountInfo = acc?.name;
+      amountClass = t.amount > 0 ? 'text-emerald-400' : 'text-rose-400';
+  }
+
+  if (isTrf) {
+    const fromAcc = accounts.find(a => a.id === t.fromAccountId);
+    const toAcc = accounts.find(a => a.id === t.toAccountId);
+    accountInfo = `${fromAcc?.name || '??'} → ${toAcc?.name || '??'}`;
+    amountDisplay = `${formatMoney(t.amount, fromAcc?.currency || 'USD')}`;
+    usdDisplay = `${formatMoney(t.toAmount, toAcc?.currency || 'USD')}`;
+    signTxt = '';
+  }
+
+  return (
+    <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 flex items-center justify-between group">
+      <div className="flex items-center gap-3 overflow-hidden">
+        <div className={`p-2 rounded-full ${iconColor} shrink-0`}>
+          <Sign size={18} />
+        </div>
+        <div className="min-w-0">
+          <div className="font-medium text-slate-200 truncate">{t.description}</div>
+          <div className="text-xs text-slate-500 flex items-center gap-1">
+            {subText} • {accountInfo}
+            {(t.currency === 'VES' || isTrf) && (t.rate && t.rate !== 1) && !isTrf && <span className="text-amber-500/80 ml-1">(@{t.rate.toFixed(2)})</span>}
+            {isTrf && t.rate && t.rate !== 1 && <span className="text-blue-500/80 ml-1">(@{t.rate.toFixed(4)})</span>}
+          </div>
+        </div>
+      </div>
+      <div className="text-right shrink-0">
+        <div className={`font-bold ${amountClass}`}>
+          {isTrf ? 'Envío: ' : signTxt} {amountDisplay}
+        </div>
+        <div className="text-[10px] text-slate-500">
+          {isTrf ? `Recibe: ${usdDisplay}` : `≈ ${usdDisplay}`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AccountAdjustmentModal({ account, currentBalance, formatMoney, onClose, onRecordAdjustment }) {
+    const [newBalance, setNewBalance] = useState(currentBalance.toFixed(2));
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        const valNewBalance = parseFloat(newBalance);
+        if (isNaN(valNewBalance)) {
+            // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+            alert("El nuevo saldo debe ser un número válido.");
+            return;
+        }
+        setIsSubmitting(true);
+        onRecordAdjustment(account.id, valNewBalance);
+        setTimeout(onClose, 500); // Close after a slight delay
+    };
+
+    return (
+        <div className="fixed inset-0 bg-slate-900/90 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-slate-800 p-6 rounded-xl border border-slate-700 w-full max-w-sm space-y-4 animate-in fade-in zoom-in-95">
+                <div className="flex justify-between items-center">
+                    <h3 className="text-xl font-bold text-white">Ajustar Saldo</h3>
+                    <button onClick={onClose} className="text-slate-400 hover:text-white"><X size={20} /></button>
+                </div>
+                
+                <p className="text-sm text-slate-400">Ajusta el saldo de **{account.name}** para que coincida con tu estado de cuenta bancario.</p>
+                
+                <div className="bg-slate-900 p-3 rounded-lg border border-slate-700">
+                    <div className="text-xs text-slate-500">Saldo Actual en App:</div>
+                    <div className="text-lg font-bold font-mono text-white">{formatMoney(currentBalance, account.currency)}</div>
+                </div>
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                    <div>
+                        <label htmlFor="newBalance" className="text-sm font-medium text-slate-300 block mb-1">Nuevo Saldo Exacto ({account.currency})</label>
+                        <input
+                            id="newBalance"
+                            type="number"
+                            step="0.01"
+                            value={newBalance}
+                            onChange={(e) => setNewBalance(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 outline-none text-xl font-mono"
+                            required
+                            autoFocus
+                        />
+                    </div>
+                    <button 
+                        type="submit" 
+                        disabled={isSubmitting}
+                        className="w-full bg-amber-600 text-white font-bold py-3 rounded-lg hover:bg-amber-500 transition-colors disabled:opacity-50"
+                    >
+                        {isSubmitting ? 'Ajustando...' : 'Guardar Ajuste'}
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
+}
+
+function AccountsView({ accounts, getAccountBalance, formatMoney, onAddAccount, onDeleteAccount, onRecordAdjustment }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccCurr, setNewAccCurr] = useState('USD');
+  const [newAccType, setNewAccType] = useState('Asset');
+  const [newAccBalance, setNewAccBalance] = useState(0);
+  const [adjustmentAccount, setAdjustmentAccount] = useState(null); // Account being adjusted
+
+  const saveAccount = () => {
+    if(!newAccName) {
+      // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+      alert("El nombre de la cuenta no puede estar vacío.");
+      return;
+    }
+    onAddAccount({
+      id: Date.now().toString(),
+      name: newAccName,
+      currency: newAccCurr,
+      type: newAccType,
+      balance: parseFloat(newAccBalance) || 0,
+    });
+    setShowAdd(false);
+    setNewAccName('');
+    setNewAccBalance(0);
+  };
+
+  return (
+    <div className="p-5 animate-in fade-in">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-xl font-bold text-white">Cuentas & Pasivos</h2>
+        <button onClick={() => setShowAdd(!showAdd)} className="text-blue-400 text-sm font-semibold hover:text-blue-300 transition-colors">
+          {showAdd ? 'Cancelar' : '+ Nueva Cuenta'}
+        </button>
+      </div>
+
+      {showAdd && (
+        <div className="bg-slate-800 p-4 rounded-xl mb-6 border border-slate-700 animate-in slide-in-from-top-2">
+          <div className="space-y-3">
+            <input 
+              placeholder="Nombre (Ej: Banco Mercantil)" 
+              className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 outline-none"
+              value={newAccName} onChange={e => setNewAccName(e.target.value)}
+            />
+            <div className="flex gap-2">
+              <select 
+                className="bg-slate-900 border border-slate-600 rounded-lg p-3 text-white flex-1 focus:border-blue-500 outline-none"
+                value={newAccCurr} onChange={e => setNewAccCurr(e.target.value)}
+              >
+                <option value="USD">Dólares ($)</option>
+                <option value="VES">Bolívares (Bs)</option>
+              </select>
+              <select 
+                className="bg-slate-900 border border-slate-600 rounded-lg p-3 text-white flex-1 focus:border-blue-500 outline-none"
+                value={newAccType} onChange={e => setNewAccType(e.target.value)}
+              >
+                <option value="Asset">Activo (Efectivo/Banco)</option>
+                <option value="Liability">Pasivo (Deuda/TDC)</option>
+              </select>
+            </div>
+            <input 
+              type="number" step="0.01"
+              placeholder="Saldo Inicial (Opcional)" 
+              className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 outline-none font-mono"
+              value={newAccBalance} onChange={e => setNewAccBalance(e.target.value)}
+            />
+            <button onClick={saveAccount} className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-500 transition-colors">Guardar Cuenta</button>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-4">
+        {accounts.map(acc => {
+          const balance = getAccountBalance(acc.id);
+          const isNegative = balance < 0;
+          return (
+            <div key={acc.id} className="bg-slate-800 p-4 rounded-xl border border-slate-700 flex justify-between items-center group">
+              <div className="flex items-center gap-3 flex-1">
+                <div className={`p-3 rounded-full ${acc.type === 'Liability' ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                  {acc.type === 'Liability' ? <CreditCard size={20} /> : (acc.currency === 'USD' ? <DollarSign size={20} /> : <Banknote size={20} />)}
+                </div>
+                <div>
+                  <div className="font-bold text-slate-200">{acc.name}</div>
+                  <div className="text-xs text-slate-500">{acc.type === 'Liability' ? 'Pasivo / Deuda' : 'Activo / Capital'}</div>
+                </div>
+              </div>
+              <div className="text-right shrink-0 flex items-center gap-2">
+                <div>
+                  <div className={`text-lg font-bold font-mono ${isNegative ? 'text-rose-400' : 'text-slate-100'}`}>
+                    {formatMoney(balance, acc.currency)}
+                  </div>
+                  <div className="text-[10px] font-bold bg-slate-700 px-2 py-0.5 rounded text-slate-400 inline-block">
+                    {acc.currency}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition-opacity ml-2">
+                    <button 
+                        onClick={() => setAdjustmentAccount(acc)}
+                        className="text-amber-500 hover:text-amber-400 p-1.5 rounded-full hover:bg-slate-700"
+                        title="Ajustar Saldo"
+                    >
+                        <Sliders size={16} />
+                    </button>
+                    <button 
+                        onClick={() => onDeleteAccount(acc.id)}
+                        className="text-rose-500 hover:text-rose-400 p-1.5 rounded-full hover:bg-slate-700"
+                        title="Eliminar cuenta"
+                    >
+                        <Trash2 size={16} />
+                    </button>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      
+      {/* Modal de Ajuste de Saldo */}
+      {adjustmentAccount && (
+        <AccountAdjustmentModal
+            account={adjustmentAccount}
+            currentBalance={getAccountBalance(adjustmentAccount.id)}
+            formatMoney={formatMoney}
+            onClose={() => setAdjustmentAccount(null)}
+            onRecordAdjustment={onRecordAdjustment}
+        />
+      )}
+    </div>
+  );
+}
+
+function AddTransaction({ accounts, categories, globalRate, onClose, onSave, formatMoney }) {
+  const [type, setType] = useState('expense'); // expense, income, transfer
+  const [amount, setAmount] = useState(''); // Monto en moneda local (VES o USD)
+  const [desc, setDesc] = useState('');
+  const [accountId, setAccountId] = useState(''); // Cuenta Origen
+  const [toAccountId, setToAccountId] = useState(''); // Cuenta Destino (solo transfer)
+  const [categoryId, setCategoryId] = useState('');
+  
+  // Para manejo de tasa y override
+  const [customRate, setCustomRate] = useState(globalRate.toFixed(2));
+  const [amountUSDOverride, setAmountUSDOverride] = useState(''); // Monto USD manual (para el caso de la panadería)
+  const [amountRecieved, setAmountRecieved] = useState(''); // Monto en moneda destino (solo transfer)
+
+  const selectedAcc = accounts.find(a => a.id === accountId);
+  const selectedToAcc = accounts.find(a => a.id === toAccountId);
+  
+  const isVES = selectedAcc?.currency === 'VES';
+  const isCrossCurrencyTransfer = type === 'transfer' && selectedAcc && selectedToAcc && selectedAcc.currency !== selectedToAcc.currency;
+  
+  // Inicializar cuentas y categorías
+  useEffect(() => {
+    // Si no hay cuenta seleccionada, intenta seleccionar la primera de Asset
+    if (!accountId || !accounts.some(a => a.id === accountId)) {
+        setAccountId(accounts.find(a => a.type === 'Asset')?.id || accounts[0]?.id || '');
+    }
+    const defaultCat = categories.find(c => c.type === type);
+    if (defaultCat && !categories.find(c => c.id === categoryId)?.type === type) {
+        setCategoryId(defaultCat.id);
+    }
+  }, [accounts, categories, type, accountId, categoryId]);
+
+  // Sincronizar tasa global con input
+  useEffect(() => {
+      setCustomRate(globalRate.toFixed(2));
+  }, [globalRate]);
+
+  // Calcular USD estimado/real (para mostrar)
+  const calculatedUSD = useMemo(() => {
+    const valAmt = parseFloat(amount);
+    const valRate = parseFloat(customRate);
+    if (isNaN(valAmt) || valAmt <= 0) return 0;
+    
+    // Si el usuario forzó el USD (caso panadería), usamos el override
+    const valOverride = parseFloat(amountUSDOverride);
+    if (type !== 'transfer' && !isNaN(valOverride) && valOverride > 0) {
+        return valOverride;
+    }
+
+    if (selectedAcc?.currency === 'VES') {
+      return isNaN(valRate) || valRate <= 0 ? 0 : valAmt / valRate;
+    }
+    return valAmt; // Ya está en USD
+  }, [amount, customRate, amountUSDOverride, selectedAcc, type]);
+
+  // Recalcular la tasa IMPLÍCITA si el USD fue forzado
+  const impliedRate = useMemo(() => {
+      const valAmt = parseFloat(amount);
+      const valOverride = parseFloat(amountUSDOverride);
+      if (type !== 'transfer' && isVES && !isNaN(valAmt) && valAmt > 0 && !isNaN(valOverride) && valOverride > 0) {
+          return valAmt / valOverride;
+      }
+      return parseFloat(customRate);
+  }, [amount, amountUSDOverride, isVES, customRate, type]);
+  
+  // Limpiar inputs al cambiar de cuenta origen
+  useEffect(() => {
+      setAmount('');
+      setAmountUSDOverride('');
+      setAmountRecieved('');
+  }, [accountId, toAccountId, type]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const valAmt = parseFloat(amount);
+    if (!valAmt || valAmt <= 0) {
+        // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+        alert("El monto debe ser un número positivo.");
+        return;
+    }
+    if (!accountId) {
+        // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+        alert("Debes seleccionar una cuenta de origen.");
+        return;
+    }
+    
+    let finalRate = impliedRate; // <--- CORRECCIÓN: Usar 'let' para permitir reasignación en transferencias.
+    
+    // Validaciones para Ingreso/Gasto
+    if (type !== 'transfer') {
+        if (!categoryId) { 
+            // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+            alert("Selecciona una categoría."); 
+            return; 
+        }
+        if (isVES && (isNaN(finalRate) || finalRate <= 0)) { 
+            // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+            alert("La tasa de cambio para Bolívares es inválida."); 
+            return; 
+        }
+        
+        const txData = {
+          id: Date.now().toString(),
+          date: new Date().toISOString(),
+          description: desc || (type === 'expense' ? 'Gasto' : 'Ingreso'),
+          amount: valAmt,
+          currency: selectedAcc.currency,
+          rate: finalRate,
+          amountUSD: calculatedUSD, // Usamos el USD calculado o forzado
+          type,
+          accountId,
+          categoryId
+        };
+        onSave(txData);
+        return;
+    } 
+    
+    // Validaciones para Transferencia
+    if (type === 'transfer') {
+      if (!toAccountId || accountId === toAccountId) {
+          // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+          alert("Selecciona una cuenta destino válida y diferente a la de origen.");
+          return;
+      }
+      const valRecieved = parseFloat(amountRecieved);
+      
+      let amountRecievedFinal = valAmt; // Si es misma moneda
+      let transferRate = 1;
+
+      if (isCrossCurrencyTransfer) {
+          if (!valRecieved || valRecieved <= 0) {
+              // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+              alert("Debes especificar el monto exacto recibido en la moneda destino.");
+              return;
+          }
+          amountRecievedFinal = valRecieved;
+          
+          // Calcular Tasa Implícita de la Transferencia
+          if (selectedAcc.currency === 'USD' && selectedToAcc.currency === 'VES') {
+              transferRate = valRecieved / valAmt; // 1 USD = X VES
+          } else if (selectedAcc.currency === 'VES' && selectedToAcc.currency === 'USD') {
+              transferRate = valAmt / valRecieved; // X VES / Y USD = 1
+          } else if (selectedAcc.currency === 'VES' && selectedToAcc.currency === 'VES') {
+               transferRate = 1; //Shouldn't happen here but safe
+          }
+          finalRate = transferRate; // Reasignación es válida gracias a 'let'
+      }
+      
+      const txData = {
+          id: Date.now().toString(),
+          date: new Date().toISOString(),
+          description: desc || 'Transferencia de fondos',
+          amount: valAmt, // Monto de salida
+          currency: selectedAcc.currency,
+          rate: finalRate, // Tasa de la conversión (si aplica)
+          amountUSD: amountRecievedFinal, 
+          type: 'transfer',
+          fromAccountId: accountId,
+          toAccountId: toAccountId,
+          toAmount: amountRecievedFinal, // Monto de entrada
+      };
+      onSave(txData);
+    }
+  };
+
+  const filteredCategories = categories.filter(c => c.type === type);
+
+  return (
+    <div className="bg-slate-900 h-full flex flex-col animate-in slide-in-from-bottom-10">
+      {/* Navbar Add */}
+      <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-900">
+        <button onClick={onClose} className="p-2 text-slate-400 hover:text-white"><X size={24} /></button>
+        <div className="flex bg-slate-800 rounded-lg p-1">
+          <button onClick={() => setType('expense')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${type === 'expense' ? 'bg-rose-600 text-white shadow-lg' : 'text-slate-400'}`}>Gasto</button>
+          <button onClick={() => setType('income')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${type === 'income' ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-400'}`}>Ingreso</button>
+          <button onClick={() => setType('transfer')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${type === 'transfer' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-400'}`}>Transf.</button>
+        </div>
+        <div className="w-10"></div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+        
+        {/* Monto principal */}
+        <div className="text-center">
+            <label className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2 block">Monto ({selectedAcc?.currency || 'USD'})</label>
+            <input 
+              type="number" step="0.01" autoFocus
+              value={amount} onChange={e => setAmount(e.target.value)}
+              placeholder="0.00"
+              className="bg-transparent text-5xl font-bold text-white text-center w-full focus:outline-none placeholder-slate-700 font-mono"
+            />
+        </div>
+
+        {/* Cuenta Origen/Destino */}
+        <div className="space-y-2">
+          <label className="text-slate-400 text-sm font-medium ml-1">
+            {type === 'transfer' ? 'Desde (Origen)' : 'Cuenta / Método de Pago'}
+          </label>
+          <div className="grid grid-cols-1 gap-2">
+            {accounts.map(acc => (
+              <button 
+                key={acc.id} type="button"
+                onClick={() => setAccountId(acc.id)}
+                className={`p-3 rounded-xl border flex items-center justify-between transition-all ${accountId === acc.id ? 'border-blue-500 bg-blue-500/10 text-white' : 'border-slate-700 bg-slate-800 text-slate-400'}`}
+              >
+                <span className="font-medium">{acc.name}</span>
+                <span className="text-xs font-mono bg-slate-900 px-2 py-1 rounded">{acc.currency} / {acc.type === 'Liability' ? 'Pasivo' : 'Activo'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Bloque de Conversión (La Clave) */}
+        {accountId && isVES && type !== 'transfer' && (
+            <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl space-y-3 animate-in fade-in">
+                <div className="flex justify-between items-center text-amber-500">
+                    <Sliders size={18} />
+                    <span className="font-bold text-sm">Conversión de Referencia</span>
+                </div>
+                
+                {/* 1. Monto en USD Estimado / Forzado */}
+                <div className="space-y-1">
+                    <label className="text-xs text-amber-400 font-medium block">
+                        Monto Real en USD (Caso Panadería: Si el gasto son $5, pon 5)
+                    </label>
+                    <input 
+                        type="number" step="0.01" 
+                        value={amountUSDOverride} onChange={e => setAmountUSDOverride(e.target.value)}
+                        placeholder={formatMoney(calculatedUSD, 'USD')}
+                        className="w-full bg-slate-900 border border-slate-700 text-white rounded px-3 py-2 font-mono focus:border-amber-500 outline-none"
+                    />
+                </div>
+                
+                {/* 2. Tasa de Cambio Implícita / Forzada */}
+                <div className="space-y-1">
+                    <label className="text-xs text-amber-400 font-medium block">
+                        Tasa VES/USD de la Transacción (Tasa Implícita: {impliedRate.toFixed(2)} Bs/$)
+                    </label>
+                    <div className="flex items-center gap-2">
+                        <span className="text-white font-mono">1 $ = </span>
+                        <input 
+                            type="number" step="0.01" 
+                            value={customRate} onChange={e => {setCustomRate(e.target.value); setAmountUSDOverride('');}}
+                            className="flex-1 bg-slate-900 border border-slate-700 text-white rounded px-3 py-2 text-center font-mono focus:border-amber-500 outline-none"
+                        />
+                        <span className="text-white font-mono">Bs</span>
+                    </div>
+                </div>
+
+                <div className="text-sm text-slate-400 mt-2">
+                    **Resultado:** El registro de este {type} será de <span className="text-white font-bold">{formatMoney(calculatedUSD, 'USD')}</span>, usando la tasa de <span className="text-white font-bold">{impliedRate.toFixed(2)} Bs/$</span>.
+                </div>
+            </div>
+        )}
+        
+        {/* Transferencia: Destino y Montos (Paso 4: Cambio de Moneda) */}
+        {type === 'transfer' && (
+          <div className="space-y-4 animate-in fade-in">
+            <div className="flex items-center gap-2 text-slate-500 my-2">
+              <div className="h-px bg-slate-700 flex-1"></div>
+              <ArrowRight size={16} />
+              <div className="h-px bg-slate-700 flex-1"></div>
+            </div>
+            
+            <label className="text-slate-400 text-sm font-medium ml-1">Hacia (Destino)</label>
+            <select 
+              value={toAccountId} onChange={e => setToAccountId(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl p-4 text-white focus:border-blue-500 outline-none appearance-none"
+            >
+              <option value="">Seleccionar cuenta destino...</option>
+              {accounts.filter(a => a.id !== accountId).map(acc => (
+                <option key={acc.id} value={acc.id}>{acc.name} ({acc.currency}) - {acc.type === 'Liability' ? 'Pagar Deuda' : 'Recibir Fondos'}</option>
+              ))}
+            </select>
+
+            {isCrossCurrencyTransfer && selectedToAcc ? (
+                <div className="bg-blue-900/10 border border-blue-900/30 p-4 rounded-xl space-y-3">
+                    <div className="flex justify-between items-center text-blue-400 font-bold text-sm">
+                        Cambio de Moneda: {selectedAcc.currency} → {selectedToAcc.currency}
+                    </div>
+                    <div className="space-y-2">
+                        <label className="text-xs text-blue-400 font-medium block">
+                            Monto de Envío (Sale de {selectedAcc.name}) - {selectedAcc.currency}
+                        </label>
+                        <input 
+                            type="number" step="0.01" value={amount}
+                            onChange={e => setAmount(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 text-white rounded px-3 py-2 font-mono outline-none"
+                        />
+                    </div>
+                    <div className="space-y-2">
+                        <label className="text-xs text-blue-400 font-medium block">
+                            Monto Recibido (Entra a {selectedToAcc.name}) - {selectedToAcc.currency}
+                        </label>
+                        <input 
+                            type="number" step="0.01" value={amountRecieved}
+                            onChange={e => setAmountRecieved(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 text-white rounded px-3 py-2 font-mono outline-none"
+                        />
+                    </div>
+                    
+                    {/* Tasa calculada de la transferencia */}
+                    <div className="text-xs text-slate-400 pt-2">
+                        {parseFloat(amount) > 0 && parseFloat(amountRecieved) > 0 ? (
+                            <span>Tasa Implícita de la Venta/Compra: 1 {selectedAcc.currency} = **{(parseFloat(amountRecieved) / parseFloat(amount)).toFixed(4)}** {selectedToAcc.currency}</span>
+                        ) : (
+                            <span>Ingresa ambos montos para calcular la tasa de cambio.</span>
+                        )}
+                    </div>
+                </div>
+            ) : (selectedAcc && selectedToAcc) && (
+                 /* Transferencia Misma Moneda (Ocultar montos extra) */
+                <div className="space-y-2">
+                     <label className="text-slate-400 text-sm font-medium ml-1">Monto de Envío ({selectedAcc?.currency || 'USD'})</label>
+                     <input 
+                        type="number" step="0.01" value={amount}
+                        onChange={e => setAmount(e.target.value)}
+                        placeholder="Monto a transferir"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl p-4 text-white focus:border-blue-500 outline-none"
+                    />
+                </div>
+            )}
+          </div>
+        )}
+
+        {/* Categoría (Solo gastos/ingresos) */}
+        {type !== 'transfer' && (
+          <div className="space-y-2">
+            <label className="text-slate-400 text-sm font-medium ml-1">Categoría</label>
+            <div className="grid grid-cols-2 gap-2">
+              {filteredCategories.map(cat => {
+                const Icon = ICONS[cat.icon] || Tag;
+                return (
+                  <button 
+                    key={cat.id} type="button"
+                    onClick={() => setCategoryId(cat.id)}
+                    className={`p-3 rounded-xl border flex items-center gap-2 transition-all ${categoryId === cat.id ? 'border-white bg-slate-700 text-white' : 'border-slate-800 bg-slate-800/50 text-slate-400'}`}
+                  >
+                    <div className={`w-2 h-2 rounded-full ${cat.color}`}></div>
+                    <span className="text-sm">{cat.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Descripción */}
+        <div>
+          <label className="text-slate-400 text-sm font-medium ml-1">Nota / Descripción</label>
+          <input 
+            type="text" 
+            value={desc} onChange={e => setDesc(e.target.value)}
+            placeholder={type === 'expense' ? "Ej: Pago Panadería" : "Ej: Venta de Pastel"}
+            className="w-full bg-slate-800 border border-slate-700 rounded-xl p-4 text-white mt-2 focus:border-blue-500 outline-none"
+          />
+        </div>
+
+        <button type="submit" className="w-full bg-white text-slate-900 font-bold py-4 rounded-xl shadow-lg hover:bg-slate-200 transition-colors flex items-center justify-center gap-2">
+          <Save size={20} /> Guardar Operación
+        </button>
+
+      </form>
+    </div>
+  );
+}
+
+function StatsView({ transactions, categories, formatMoney }) {
+  
+  // Agrupar datos por categoría (solo gastos)
+  const categoryData = useMemo(() => {
+    const expenses = transactions.filter(t => t.type === 'expense');
+    const grouped = {};
+    expenses.forEach(t => {
+      // Usar t.amountUSD para normalizar el gasto
+      const amountUSD = t.amountUSD; 
+      const cat = categories.find(c => c.id === t.categoryId) || { name: 'Otros', color: 'bg-slate-500' };
+      if (!grouped[cat.name]) grouped[cat.name] = { amount: 0, color: cat.color };
+      grouped[cat.name].amount += amountUSD;
+    });
+    return Object.entries(grouped).sort((a,b) => b[1].amount - a[1].amount);
+  }, [transactions, categories]);
+
+  // Total gastos
+  const totalExpenses = categoryData.reduce((acc, curr) => acc + curr[1].amount, 0);
+
+  return (
+    <div className="p-5 animate-in fade-in space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-xl font-bold text-white">Análisis de Gastos</h2>
+      </div>
+
+      {/* Gráfico de Barras Simple (Distribución) */}
+      <div className="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <h3 className="text-sm text-slate-400 mb-4 font-medium uppercase">Distribución Por Categoría (USD)</h3>
+        {categoryData.length === 0 ? (
+          <p className="text-center text-slate-500 text-sm">No hay suficientes datos de gastos.</p>
+        ) : (
+          <div className="space-y-4">
+            {categoryData.map(([name, data]) => {
+              const percent = (data.amount / totalExpenses) * 100;
+              return (
+                <div key={name}>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span className="text-slate-300 font-medium">{name}</span>
+                    <span className="text-slate-400">{formatMoney(data.amount)} ({Math.round(percent)}%)</span>
+                  </div>
+                  <div className="w-full bg-slate-700 rounded-full h-2.5 overflow-hidden">
+                    <div className={`h-2.5 rounded-full ${data.color}`} style={{ width: `${percent}%` }}></div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-slate-800 p-5 rounded-xl border border-slate-700 text-center">
+        <div className="text-slate-400 text-sm mb-1">Total Gastado (Estimado)</div>
+        <div className="text-3xl font-bold text-white">{formatMoney(totalExpenses)}</div>
+      </div>
+    </div>
+  );
+}
+
+function SettingsView({ globalRate, netWorth, formatMoney, formatVES, onUpdateRate }) {
+  const [rateInput, setRateInput] = useState(globalRate.toFixed(2));
+
+  // Sincronizar estado interno con prop globalRate
+  useEffect(() => {
+    setRateInput(globalRate.toFixed(2));
+  }, [globalRate]);
+  
+  const handleSaveRate = () => {
+    const newRate = parseFloat(rateInput);
+    if (isNaN(newRate) || newRate <= 0) {
+      // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+      alert("Tasa inválida. Debe ser un número positivo.");
+      return;
+    }
+    onUpdateRate(newRate);
+    // Se utiliza alert() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+    alert("Tasa Global actualizada con éxito.");
+  };
+
+  return (
+    <div className="p-5 animate-in fade-in space-y-8">
+      <h2 className="text-2xl font-bold text-white">Ajustes del Sistema</h2>
+
+      {/* Tasa Global */}
+      <div className="bg-slate-800 p-5 rounded-xl border border-slate-700 space-y-4">
+        <h3 className="text-lg font-bold text-slate-300 flex items-center gap-2">
+          <Gauge size={20} className="text-emerald-400" />
+          Tasa de Referencia POR DEFECTO (VES/USD)
+        </h3>
+        <p className="text-sm text-slate-400">
+          Esta tasa se usará como **sugerencia** en todas las transacciones en Bolívares. Puedes modificarla en cada movimiento.
+        </p>
+        
+        <div className="flex items-center gap-3 bg-slate-900 p-3 rounded-lg border border-slate-700">
+          <span className="font-bold text-white">1 $ =</span>
+          <input 
+            type="number" 
+            step="0.01" 
+            value={rateInput}
+            onChange={(e) => setRateInput(e.target.value)}
+            className="flex-1 bg-transparent border-b border-slate-600 text-lg text-center text-white focus:border-blue-500 outline-none p-1 font-mono"
+          />
+          <span className="font-bold text-white">Bs</span>
+        </div>
+
+        <button 
+          onClick={handleSaveRate}
+          className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-500 transition-colors"
+        >
+          Guardar Tasa Base
+        </button>
+        <p className="text-xs text-slate-500 text-center pt-2">
+            Tu Patrimonio Neto actual es de {formatMoney(netWorth, 'USD')}.
+            Equivalente a {formatVES(netWorth * globalRate)} (con la tasa actual).
+        </p>
+      </div>
+      
+      {/* Zona de Peligro */}
+      <div className="bg-rose-900/10 border border-rose-900/50 p-5 rounded-xl space-y-3">
+        <h3 className="text-lg font-bold text-rose-400 flex items-center gap-2">
+          <Trash2 size={20} />
+          Borrar Todos los Datos
+        </h3>
+        <p className="text-sm text-rose-300">
+          Esta acción eliminará **todas** tus transacciones, cuentas y configuraciones almacenadas localmente. No se puede deshacer.
+        </p>
+        <button 
+          onClick={() => {
+            // Se utiliza window.confirm() porque este entorno lo requiere, pero se recomienda un modal personalizado en un entorno de producción.
+            if(window.confirm("¿CONFIRMAS? Se borrará TODO y el sistema volverá a cero.")) {
+              localStorage.clear();
+              window.location.reload(); 
+            }
+          }}
+          className="w-full bg-rose-600 text-white font-bold py-3 rounded-lg hover:bg-rose-500 transition-colors"
+        >
+          Resetear Aplicación
+        </button>
+      </div>
+    </div>
+  );
+}
